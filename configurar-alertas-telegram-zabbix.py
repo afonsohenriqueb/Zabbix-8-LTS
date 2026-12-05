@@ -306,11 +306,9 @@ def criar_ou_atualizar_acao(url, triggerids, usuario, mediatypeid, token):
         "Duração: {EVENT.DURATION}"
     )
 
-    def operacao(assunto, mensagem):
-        return {
+    def operacao(assunto, mensagem, incluir_etapas=False):
+        resultado = {
             "operationtype": 0,
-            "esc_step_from": 1,
-            "esc_step_to": 1,
             "opmessage_usr": [{"userid": usuario["userid"]}],
             "opmessage": {
                 "default_msg": 0,
@@ -319,6 +317,10 @@ def criar_ou_atualizar_acao(url, triggerids, usuario, mediatypeid, token):
                 "message": mensagem,
             },
         }
+        if incluir_etapas:
+            resultado["esc_step_from"] = 1
+            resultado["esc_step_to"] = 1
+        return resultado
 
     parametros = {
         "name": NOME_ACAO,
@@ -332,7 +334,7 @@ def criar_ou_atualizar_acao(url, triggerids, usuario, mediatypeid, token):
                 for triggerid in triggerids
             ],
         },
-        "operations": [operacao(assunto_problema, mensagem_problema)],
+        "operations": [operacao(assunto_problema, mensagem_problema, incluir_etapas=True)],
         "recovery_operations": [operacao(assunto_recuperacao, mensagem_recuperacao)],
     }
 
