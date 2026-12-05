@@ -4,9 +4,10 @@
 Monitora internet e envia os resultados para o Zabbix via trapper.
 
 Configuração por variáveis de ambiente:
-  ZABBIX_SERVER   Endereço do Zabbix Server (obrigatório)
+  ZABBIX_SERVER   IP ou nome do Zabbix Server, sem porta (obrigatório)
+  ZABBIX_API_URL  URL completa da API (padrão: http://<servidor>:8080/api_jsonrpc.php)
   ZABBIX_USER     Usuário da API (padrão: Admin)
-  ZABBIX_PASSWORD Senha da API (padrão: zabbix)
+  ZABBIX_PASSWORD Senha da API (se omitida, será solicitada ao configurar)
   INTERVALO       Intervalo entre medições, em segundos (padrão: 900)
 """
 
@@ -25,13 +26,14 @@ import urllib.request
 def api(zabbix_url, metodo, parametros, token=None):
     """Executa uma chamada na API JSON-RPC do Zabbix."""
     payload = {"jsonrpc": "2.0", "method": metodo, "params": parametros, "id": 1}
+    cabecalhos = {"Content-Type": "application/json-rpc"}
     if token:
-        payload["auth"] = token
+        cabecalhos["Authorization"] = f"Bearer {token}"
 
     requisicao = urllib.request.Request(
         zabbix_url,
         data=json.dumps(payload).encode("utf-8"),
-        headers={"Content-Type": "application/json-rpc"},
+        headers=cabecalhos,
     )
     try:
         with urllib.request.urlopen(requisicao, timeout=30) as resposta:
@@ -58,7 +60,7 @@ def medir_ping(host, porta=53, amostras=5):
         time.sleep(0.1)
 
     if not tempos:
-        return 0.0, 0.0, 100.0
+        return None, None, 100.0
 
     media = sum(tempos) / len(tempos)
     jitter = sum(abs(tempo - media) for tempo in tempos) / len(tempos)
@@ -109,21 +111,26 @@ def enviar_trapper(servidor, nome_host, chave, valor):
 
 def criar_configuracao(zabbix_url, servidor, token, nome_host, velocidade_contratada):
     """Cria o grupo, o host e os itens trapper caso não existam."""
-    grupos = api(zabbix_url, "hostgroup.get", {"filter": {"name": "Internet"}})
+    grupos = api(zabbix_url, "hostgroup.get", {"filter": {"name": ["Internet"]}}, token)
     if grupos:
         groupid = grupos[0]["groupid"]
     else:
-        groupid = api(zabbix_url, "hostgroup.create", {"name": "Internet"})["groupids"][0]
+        groupid = api(
+            zabbix_url, "hostgroup.create", {"name": "Internet"}, token
+        )["groupids"][0]
 
-    hosts = api(zabbix_url, "host.get", {"filter": {"host": nome_host}, "output": ["hostid"]}, token)
+    hosts = api(
+        zabbix_url,
+        "host.get",
+        {"filter": {"host": [nome_host]}, "output": ["hostid"]},
+        token,
+    )
     if hosts:
         hostid = hosts[0]["hostid"]
     else:
         hostid = api(zabbix_url, "host.create", {
             "host": nome_host,
             "name": nome_host,
-            "interfaces": [{"type": 1, "main": 1, "useip": 1,
-                            "ip": "127.0.0.1", "dns": "", "port": "10051"}],
             "groups": [{"groupid": groupid}],
             "status": 0,
         }, token)["hostids"][0]
@@ -165,26 +172,35 @@ def principal():
     parser = argparse.ArgumentParser(description="Monitoramento de internet para Zabbix")
     parser.add_argument("--configurar", action="store_true",
                         help="cria o grupo, o host e os itens no Zabbix")
+    parser.add_argument("--configurar-apenas", action="store_true",
+                        help="cria o grupo, o host e os itens e encerra")
     parser.add_argument("--velocidade", type=float, default=900.0,
                         help="velocidade contratada em Mbps")
     argumentos = parser.parse_args()
+    if argumentos.velocidade <= 0:
+        parser.error("--velocidade deve ser maior que zero.")
 
     servidor = os.getenv("ZABBIX_SERVER")
     if not servidor:
         servidor = input("Endereço do Zabbix Server: ").strip()
-    usuario = os.getenv("ZABBIX_USER", "Admin")
-    senha = os.getenv("ZABBIX_PASSWORD")
-    if senha is None:
-        senha = getpass.getpass(f"Senha do usuário {usuario}: ")
-
     intervalo = int(os.getenv("INTERVALO", "900"))
     nome_host = os.getenv("ZABBIX_HOST", "Internet-monitor")
-    zabbix_url = f"http://{servidor}/zabbix/api_jsonrpc.php"
-
-    token = api(zabbix_url, "user.login",
-                {"username": usuario, "password": senha})
-    if argumentos.configurar:
+    if argumentos.configurar or argumentos.configurar_apenas:
+        usuario = os.getenv("ZABBIX_USER", "Admin")
+        senha = os.getenv("ZABBIX_PASSWORD")
+        if senha is None:
+            senha = getpass.getpass(f"Senha do usuário {usuario}: ")
+        zabbix_url = os.getenv(
+            "ZABBIX_API_URL",
+            f"http://{servidor}:8080/api_jsonrpc.php",
+        )
+        token = api(zabbix_url, "user.login",
+                    {"username": usuario, "password": senha})
         criar_configuracao(zabbix_url, servidor, token, nome_host, argumentos.velocidade)
+        api(zabbix_url, "user.logout", [], token)
+        if argumentos.configurar_apenas:
+            print(f"Configuração criada para {nome_host}.")
+            return
 
     print(f"Monitoramento iniciado. Intervalo: {intervalo // 60} minutos.")
     try:
@@ -192,23 +208,28 @@ def principal():
             latencias, jitters, perdas = [], [], []
             for nome, destino in (("Google DNS", "8.8.8.8"), ("Cloudflare DNS", "1.1.1.1")):
                 latencia, jitter, perda = medir_ping(destino)
-                latencias.append(latencia)
-                jitters.append(jitter)
+                if latencia is not None:
+                    latencias.append(latencia)
+                if jitter is not None:
+                    jitters.append(jitter)
                 perdas.append(perda)
-                print(f"{nome}: latência {latencia} ms | jitter {jitter} ms | perda {perda}%")
+                latencia_texto = f"{latencia} ms" if latencia is not None else "indisponível"
+                jitter_texto = f"{jitter} ms" if jitter is not None else "indisponível"
+                print(f"{nome}: latência {latencia_texto} | jitter {jitter_texto} | perda {perda}%")
 
-            latencia_media = round(sum(latencias) / len(latencias), 1)
-            jitter_medio = round(sum(jitters) / len(jitters), 1)
+            latencia_media = round(sum(latencias) / len(latencias), 1) if latencias else None
+            jitter_medio = round(sum(jitters) / len(jitters), 1) if jitters else None
             perda_media = round(sum(perdas) / len(perdas), 1)
             download, upload = medir_velocidade()
             cumprimento = round(download / argumentos.velocidade * 100, 1) if download is not None else None
 
-            nota = [
-                max(0, 100 - latencia_media),
-                max(0, 100 - jitter_medio * 2),
-                max(0, 100 - perda_media * 10),
-                min(100, cumprimento or 0),
-            ]
+            nota = [max(0, 100 - perda_media * 10)]
+            if latencia_media is not None:
+                nota.append(max(0, 100 - latencia_media))
+            if jitter_medio is not None:
+                nota.append(max(0, 100 - jitter_medio * 2))
+            if cumprimento is not None:
+                nota.append(min(100, cumprimento))
             qualidade = round(sum(nota) / len(nota))
             if qualidade >= 90:
                 status = "EXCELENTE"
