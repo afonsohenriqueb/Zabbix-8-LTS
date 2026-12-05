@@ -150,8 +150,10 @@ def preparar_triggers(url, token):
         definicao["hostid"] = host["hostid"]
         definicao["trigger"] = existentes[0] if existentes else None
         if existentes and existentes[0]["expression"] != definicao["expressao"]:
-            raise RuntimeError(
-                f"Já existe um trigger chamado '{definicao['nome']}' com outra expressão."
+            print(
+                f"Aviso: a API retornou outra representação para o trigger "
+                f"'{definicao['nome']}': {existentes[0]['expression']}. "
+                "Ele será reutilizado sem alterações."
             )
         preparados.append(definicao)
     return preparados
