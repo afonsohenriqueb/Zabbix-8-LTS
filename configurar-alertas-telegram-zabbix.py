@@ -163,8 +163,7 @@ def obter_telegram(url, token):
         "mediatype.get",
         {
             "filter": {"name": ["Telegram"]},
-            "output": ["mediatypeid", "name", "status"],
-            "selectParameters": "extend",
+            "output": ["mediatypeid", "name", "status", "parameters"],
         },
         token,
     )
