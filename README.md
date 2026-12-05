@@ -10,6 +10,7 @@ Os arquivos usam UTF-8 e comentários em português brasileiro.
 - `instalador-proxy-zabbix.sh`: atalho que inicia a instalação universal do Proxy.
 - `configurar-alta-disponibilidade-zabbix.sh`: detecta o sistema e configura o nó HA oficial do Zabbix.
 - `monitorar-internet-zabbix.py`: mede latência TCP, jitter, perda e velocidade e envia os resultados ao Zabbix.
+- `baixar-webhook-telegram-zabbix.sh`: baixa o webhook oficial do Telegram para Zabbix 8.0 LTS.
 
 ## Sistemas identificados pelo instalador
 
@@ -38,11 +39,12 @@ quando o frontend pode exigir ajustes de booleanos SELinux.
 ## Comandos prontos
 
 Cada arquivo abaixo contém um único comando de terminal, pronto para copiar e colar.
-Ele baixa o script correspondente do GitHub, executa com `sudo` e remove o temporário.
+Ele baixa e executa o script correspondente do GitHub e remove o temporário.
 
 - `comandos-instalar-zabbix-server.sh`
 - `comandos-instalar-proxy-zabbix.sh`
 - `comandos-configurar-ha-zabbix.sh`
+- `comandos-baixar-webhook-telegram.sh`
 
 Execute scripts com privilégios administrativos somente em servidores preparados:
 
@@ -111,3 +113,46 @@ da API durante a configuração; o padrão assume a porta `8080`. Para conferir 
 use `sudo systemctl status zabbix-internet-monitor.service` e
 `sudo journalctl -u zabbix-internet-monitor.service -f`. Como o exemplo usa HTTP,
 execute a configuração da API apenas em uma rede confiável.
+
+## Alertas do Zabbix pelo Telegram
+
+Para o Zabbix 8.0 LTS, use o webhook oficial mantido pelo projeto Zabbix. O script
+abaixo baixa o arquivo YAML oficial para importação no frontend; não instala código
+customizado no servidor, não solicita o token do bot e não sobrescreve um arquivo já
+existente.
+
+```bash
+bash ./baixar-webhook-telegram-zabbix.sh
+```
+
+O YAML é salvo no diretório atual. Se executar pelo SSH e abrir o frontend em outro
+computador, transfira o arquivo para esse computador antes de importá-lo, por exemplo:
+`scp seu_usuario@IP_DO_SERVIDOR:/home/seu_usuario/media_telegram_zabbix_8.0.yaml .`
+
+No Telegram:
+
+1. Crie um bot com `@BotFather` usando `/newbot` e guarde o token em local seguro.
+2. Envie `/start` para o bot. Para notificações pessoais, obtenha seu chat ID com
+   `@myidbot` usando `/getid`; para grupos, adicione o bot e `@myidbot` ao grupo e
+   envie `/getgroupid@myidbot`.
+
+No frontend do Zabbix:
+
+1. Acesse **Alertas > Tipos de mídia > Importar** e selecione
+   `media_telegram_zabbix_8.0.yaml`.
+2. Abra o tipo **Telegram**, informe o token em `api_token`, escolha um modo de
+   formatação (`html`, `markdown` ou `markdownv2`) em `api_parse_mode` e habilite o tipo.
+3. Em **Usuários**, edite o usuário que receberá as mensagens e adicione a mídia
+   **Telegram**. No campo **Enviar para**, informe o chat ID (ou o ID do grupo).
+4. Em **Alertas > Ações**, crie uma ação de trigger e adicione uma operação para enviar
+   mensagens a esse usuário usando a mídia **Telegram**. Configure também uma operação
+   de recuperação para receber a notificação quando o problema for resolvido. Sem uma
+   ação habilitada, o tipo de mídia sozinho não envia alertas.
+
+Para receber alertas de todas as severidades, não adicione uma condição de severidade
+à ação. Isso envia notificações de problemas de trigger e suas recuperações; não envia
+cada valor coletado nem mensagens de log. A documentação oficial detalha a configuração
+de bots, grupos, usuários e ações:
+<https://www.zabbix.com/integrations/telegram>.
+Não publique o token do bot em scripts, repositórios ou mensagens; configure-o somente
+no tipo de mídia do frontend e, se ele for exposto, gere outro pelo `@BotFather`.
