@@ -15,7 +15,7 @@ if [[ ! -f "$INSTALADOR" ]]; then
     INSTALADOR=$(mktemp /tmp/instalador-zabbix-universal.XXXXXX.sh)
     ARQUIVO_TEMPORARIO=$INSTALADOR
     trap '[[ -z "$ARQUIVO_TEMPORARIO" ]] || rm -f -- "$ARQUIVO_TEMPORARIO"' EXIT
-    URL="https://raw.githubusercontent.com/afonsohenriqueb/zabbix-instalacao-automatica-ptbr.sh/refs/heads/main/instalador-zabbix-universal.sh"
+    URL="https://raw.githubusercontent.com/afonsohenriqueb/Zabbix-8-LTS/refs/heads/main/instalador-zabbix-universal.sh"
     if command -v curl >/dev/null 2>&1; then
         curl --fail --location --silent --show-error "$URL" -o "$INSTALADOR"
     elif command -v wget >/dev/null 2>&1; then
