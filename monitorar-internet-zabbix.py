@@ -1,0 +1,243 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+Monitora internet e envia os resultados para o Zabbix via trapper.
+
+Configuração por variáveis de ambiente:
+  ZABBIX_SERVER   Endereço do Zabbix Server (obrigatório)
+  ZABBIX_USER     Usuário da API (padrão: Admin)
+  ZABBIX_PASSWORD Senha da API (padrão: zabbix)
+  INTERVALO       Intervalo entre medições, em segundos (padrão: 900)
+"""
+
+import argparse
+import getpass
+import json
+import os
+import shutil
+import socket
+import struct
+import subprocess
+import time
+import urllib.request
+
+
+def api(zabbix_url, metodo, parametros, token=None):
+    """Executa uma chamada na API JSON-RPC do Zabbix."""
+    payload = {"jsonrpc": "2.0", "method": metodo, "params": parametros, "id": 1}
+    if token:
+        payload["auth"] = token
+
+    requisicao = urllib.request.Request(
+        zabbix_url,
+        data=json.dumps(payload).encode("utf-8"),
+        headers={"Content-Type": "application/json-rpc"},
+    )
+    try:
+        with urllib.request.urlopen(requisicao, timeout=30) as resposta:
+            dados = json.loads(resposta.read().decode("utf-8"))
+            if "error" in dados:
+                raise RuntimeError(dados["error"].get("data", dados["error"]))
+            return dados.get("result")
+    except Exception as erro:
+        raise RuntimeError(f"Falha na API Zabbix ({metodo}): {erro}") from erro
+
+
+def medir_ping(host, porta=53, amostras=5):
+    """Mede latência, jitter e perda usando conexão TCP."""
+    tempos = []
+    perdas = 0
+
+    for _ in range(amostras):
+        inicio = time.perf_counter()
+        try:
+            with socket.create_connection((host, porta), timeout=2):
+                tempos.append((time.perf_counter() - inicio) * 1000)
+        except OSError:
+            perdas += 1
+        time.sleep(0.1)
+
+    if not tempos:
+        return 0.0, 0.0, 100.0
+
+    media = sum(tempos) / len(tempos)
+    jitter = sum(abs(tempo - media) for tempo in tempos) / len(tempos)
+    perda = perdas / amostras * 100
+    return round(media, 1), round(jitter, 1), round(perda, 1)
+
+
+def medir_velocidade():
+    """Retorna download e upload obtidos pelo speedtest-cli."""
+    if not shutil.which("speedtest-cli"):
+        print("AVISO: speedtest-cli não está instalado; medição de velocidade omitida.")
+        return None, None
+
+    try:
+        saida = subprocess.check_output(
+            ["speedtest-cli", "--simple"], text=True, timeout=180
+        )
+        download = upload = None
+        for linha in saida.splitlines():
+            if linha.startswith("Download:"):
+                download = round(float(linha.split()[1]), 1)
+            elif linha.startswith("Upload:"):
+                upload = round(float(linha.split()[1]), 1)
+        return download, upload
+    except Exception as erro:
+        print(f"AVISO: medição de velocidade falhou: {erro}")
+        return None, None
+
+
+def enviar_trapper(servidor, nome_host, chave, valor):
+    """Envia uma métrica ao Zabbix pelo protocolo trapper da porta 10051."""
+    if valor is None:
+        return
+
+    dados = {
+        "request": "sender data",
+        "data": [{"host": nome_host, "key": chave, "value": str(valor)}],
+    }
+    corpo = json.dumps(dados).encode("utf-8")
+    cabecalho = b"ZBXD\x01" + struct.pack("<I", len(corpo)) + b"\0\0\0\0"
+
+    with socket.create_connection((servidor, 10051), timeout=5) as conexao:
+        conexao.sendall(cabecalho + corpo)
+        resposta = conexao.recv(4096).decode("utf-8", "replace")
+        if "success" not in resposta:
+            raise RuntimeError(f"O Zabbix rejeitou {chave}: {resposta}")
+
+
+def criar_configuracao(zabbix_url, servidor, token, nome_host, velocidade_contratada):
+    """Cria o grupo, o host e os itens trapper caso não existam."""
+    grupos = api(zabbix_url, "hostgroup.get", {"filter": {"name": "Internet"}})
+    if grupos:
+        groupid = grupos[0]["groupid"]
+    else:
+        groupid = api(zabbix_url, "hostgroup.create", {"name": "Internet"})["groupids"][0]
+
+    hosts = api(zabbix_url, "host.get", {"filter": {"host": nome_host}, "output": ["hostid"]}, token)
+    if hosts:
+        hostid = hosts[0]["hostid"]
+    else:
+        hostid = api(zabbix_url, "host.create", {
+            "host": nome_host,
+            "name": nome_host,
+            "interfaces": [{"type": 1, "main": 1, "useip": 1,
+                            "ip": "127.0.0.1", "dns": "", "port": "10051"}],
+            "groups": [{"groupid": groupid}],
+            "status": 0,
+        }, token)["hostids"][0]
+
+    itens = [
+        ("Latência média", "internet.latencia.media", 0, "ms"),
+        ("Jitter", "internet.jitter", 0, "ms"),
+        ("Perda de pacotes", "internet.perda", 0, "%"),
+        ("Download medido", "internet.download", 0, "Mbps"),
+        ("Upload medido", "internet.upload", 0, "Mbps"),
+        ("Velocidade contratada", "internet.download.contratado", 0, "Mbps"),
+        ("Cumprimento do plano", "internet.cumprimento", 0, "%"),
+        ("Qualidade da conexão", "internet.qualidade", 0, "%"),
+        ("Status da conexão", "internet.status", 1, ""),
+    ]
+
+    for nome, chave, tipo, unidade in itens:
+        existentes = api(zabbix_url, "item.get",
+                         {"hostids": hostid, "filter": {"key_": chave}}, token)
+        if existentes:
+            continue
+        api(zabbix_url, "item.create", {
+            "name": nome,
+            "key_": chave,
+            "hostid": hostid,
+            "type": 2,
+            "value_type": tipo,
+            "units": unidade,
+            "history": "31d",
+            "trends": "365d",
+            "status": 0,
+        }, token)
+
+    if velocidade_contratada:
+        enviar_trapper(servidor, nome_host, "internet.download.contratado", velocidade_contratada)
+
+
+def principal():
+    parser = argparse.ArgumentParser(description="Monitoramento de internet para Zabbix")
+    parser.add_argument("--configurar", action="store_true",
+                        help="cria o grupo, o host e os itens no Zabbix")
+    parser.add_argument("--velocidade", type=float, default=900.0,
+                        help="velocidade contratada em Mbps")
+    argumentos = parser.parse_args()
+
+    servidor = os.getenv("ZABBIX_SERVER")
+    if not servidor:
+        servidor = input("Endereço do Zabbix Server: ").strip()
+    usuario = os.getenv("ZABBIX_USER", "Admin")
+    senha = os.getenv("ZABBIX_PASSWORD")
+    if senha is None:
+        senha = getpass.getpass(f"Senha do usuário {usuario}: ")
+
+    intervalo = int(os.getenv("INTERVALO", "900"))
+    nome_host = os.getenv("ZABBIX_HOST", "Internet-monitor")
+    zabbix_url = f"http://{servidor}/zabbix/api_jsonrpc.php"
+
+    token = api(zabbix_url, "user.login",
+                {"username": usuario, "password": senha})
+    if argumentos.configurar:
+        criar_configuracao(zabbix_url, servidor, token, nome_host, argumentos.velocidade)
+
+    print(f"Monitoramento iniciado. Intervalo: {intervalo // 60} minutos.")
+    try:
+        while True:
+            latencias, jitters, perdas = [], [], []
+            for nome, destino in (("Google DNS", "8.8.8.8"), ("Cloudflare DNS", "1.1.1.1")):
+                latencia, jitter, perda = medir_ping(destino)
+                latencias.append(latencia)
+                jitters.append(jitter)
+                perdas.append(perda)
+                print(f"{nome}: latência {latencia} ms | jitter {jitter} ms | perda {perda}%")
+
+            latencia_media = round(sum(latencias) / len(latencias), 1)
+            jitter_medio = round(sum(jitters) / len(jitters), 1)
+            perda_media = round(sum(perdas) / len(perdas), 1)
+            download, upload = medir_velocidade()
+            cumprimento = round(download / argumentos.velocidade * 100, 1) if download is not None else None
+
+            nota = [
+                max(0, 100 - latencia_media),
+                max(0, 100 - jitter_medio * 2),
+                max(0, 100 - perda_media * 10),
+                min(100, cumprimento or 0),
+            ]
+            qualidade = round(sum(nota) / len(nota))
+            if qualidade >= 90:
+                status = "EXCELENTE"
+            elif qualidade >= 75:
+                status = "BOA"
+            elif qualidade >= 60:
+                status = "INSTAVEL"
+            else:
+                status = "RUIM"
+
+            metricas = {
+                "internet.latencia.media": latencia_media,
+                "internet.jitter": jitter_medio,
+                "internet.perda": perda_media,
+                "internet.download": download,
+                "internet.upload": upload,
+                "internet.download.contratado": argumentos.velocidade,
+                "internet.cumprimento": cumprimento,
+                "internet.qualidade": qualidade,
+                "internet.status": status,
+            }
+            for chave, valor in metricas.items():
+                enviar_trapper(servidor, nome_host, chave, valor)
+
+            print(f"Qualidade: {qualidade}/100 - {status}")
+            time.sleep(intervalo)
+    except KeyboardInterrupt:
+        print("\nMonitoramento encerrado.")
+
+
+if __name__ == "__main__":
+    principal()
