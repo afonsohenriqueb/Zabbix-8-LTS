@@ -7,20 +7,32 @@ set -euo pipefail
 umask 077
 
 RED='\033[0;31m'; GREEN='\033[0;32m'; YELLOW='\033[0;33m'; CYAN='\033[0;36m'; NC='\033[0m'
+INSTALL_LOG="/var/log/zabbix-instalacao.log"
 
 log()  { echo -e "${CYAN}[INFO]${NC} $*"; }
-warn() { echo -e "${YELLOW}[AVISO]${NC} $*"; }
+warn() { echo -e "${YELLOW}[AVISO]${NC} $*" >&2; }
 erro() { echo -e "${RED}[ERRO]${NC} $*" >&2; exit 1; }
+
+erro_inesperado() {
+    local status=$?
+    local linha=${BASH_LINENO[0]:-desconhecida}
+    trap - ERR
+    echo -e "\n${RED}[ERRO]${NC} Instalação interrompida na linha ${linha} (código ${status})." >&2
+    echo "Consulte o log: ${INSTALL_LOG}" >&2
+    [[ ! -f "$INSTALL_LOG" ]] || tail -n 20 "$INSTALL_LOG" >&2
+    exit "$status"
+}
+trap erro_inesperado ERR
 
 progress_bar() {
     local step=$1 total=$2 message=$3
     local width=40 percent=$(( (step * 100) / total ))
     local filled=$(( (percent * width) / 100 ))
     local empty=$(( width - filled ))
-    echo -ne "\n${CYAN}[Etapa ${step}/${total}] ${message}${NC}\n["
-    printf "%${filled}s" | tr ' ' '█'
-    printf "%${empty}s" | tr ' ' '░'
-    echo -e "] ${percent}%\n"
+    printf "\n${CYAN}[Etapa %s/%s] %s${NC}\n[" "$step" "$total" "$message"
+    printf "%${filled}s" | tr ' ' '#'
+    printf "%${empty}s" | tr ' ' '-'
+    printf "] %s%%\n\n" "$percent"
 }
 
 # Executa uma operação demorada em segundo plano enquanto mostra uma animação.
@@ -32,7 +44,7 @@ run_with_progress() {
     local fase=0
     local marcador
 
-    "$@" >/var/log/zabbix-instalacao.log 2>&1 &
+    "$@" >"$INSTALL_LOG" 2>&1 &
     pid=$!
 
     while kill -0 "$pid" 2>/dev/null; do
@@ -52,7 +64,7 @@ run_with_progress() {
         printf "\r${GREEN}✓${NC} ${message} concluído.\n"
     else
         printf "\r${RED}✗${NC} ${message} falhou.\n"
-        tail -n 20 /var/log/zabbix-instalacao.log >&2
+        tail -n 20 "$INSTALL_LOG" >&2
         return "$status"
     fi
 }
@@ -635,20 +647,36 @@ fi
 progress_bar 6 8 "Iniciando serviços"
 run_with_progress "Recarregando a configuração do systemd" systemctl daemon-reload
 if [[ "$TIPO_INSTALACAO" == "1" ]]; then
-    PHP_FPM=$(systemctl list-unit-files --type=service --no-legend |
-        awk '/^php([0-9.]+)?-fpm\.service/ {print $1; exit}')
-    if [[ -n "$PHP_FPM" ]]; then
-        run_with_progress "Iniciando ${PHP_FPM}" systemctl restart "$PHP_FPM"
-        systemctl enable "$PHP_FPM" 2>/dev/null || true
-    fi
+    UNIT_FILES=$(systemctl list-unit-files --type=service --no-legend --no-pager) ||
+        erro "Não foi possível consultar os serviços systemd."
+    PHP_FPM=$(awk '$1 ~ /^php([0-9.]+)?-fpm\.service$/ && !encontrado { print $1; encontrado=1 }' <<<"$UNIT_FILES")
+    [[ -n "$PHP_FPM" ]] ||
+        erro "PHP-FPM não foi localizado. Verifique se os pacotes do frontend foram instalados."
+    systemctl enable "$PHP_FPM" ||
+        warn "Não foi possível habilitar ${PHP_FPM} na inicialização; será iniciado agora."
+    run_with_progress "Iniciando ${PHP_FPM}" systemctl restart "$PHP_FPM"
     run_with_progress "Iniciando Zabbix Server, agente e Nginx" \
         systemctl restart zabbix-server zabbix-agent2 nginx
-    systemctl enable zabbix-server zabbix-agent2 nginx 2>/dev/null || true
+    systemctl enable zabbix-server zabbix-agent2 nginx ||
+        warn "Um ou mais serviços não puderam ser habilitados na inicialização."
 else
     run_with_progress "Iniciando Zabbix Proxy e agente" \
         systemctl restart zabbix-proxy zabbix-agent2
-    systemctl enable zabbix-proxy zabbix-agent2 2>/dev/null || true
+    systemctl enable zabbix-proxy zabbix-agent2 ||
+        warn "Um ou mais serviços do Proxy não puderam ser habilitados na inicialização."
 fi
+
+if [[ "$TIPO_INSTALACAO" == "1" ]]; then
+    SERVICOS_VALIDAR=(zabbix-server zabbix-agent2 nginx "$PHP_FPM")
+else
+    SERVICOS_VALIDAR=(zabbix-proxy zabbix-agent2)
+fi
+for servico in "${SERVICOS_VALIDAR[@]}"; do
+    if ! systemctl is-active --quiet "$servico"; then
+        journalctl -u "$servico" -n 30 --no-pager >&2 || true
+        erro "O serviço ${servico} não ficou ativo; instalação interrompida antes de exibir sucesso."
+    fi
+done
 
 if [[ "$PKG_MGR" == "dnf" ]] && command -v getenforce >/dev/null &&
     [[ "$(getenforce)" == "Enforcing" ]] && [[ "$TIPO_INSTALACAO" == "1" ]]; then
