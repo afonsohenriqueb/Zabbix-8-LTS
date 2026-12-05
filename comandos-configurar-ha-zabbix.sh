@@ -1,11 +1,1 @@
-#!/usr/bin/env bash
-# Download e execução da configuração de Alta Disponibilidade do Zabbix.
-
-set -euo pipefail
-
-ARQUIVO="/tmp/configurar-alta-disponibilidade-zabbix.sh"
-URL="https://raw.githubusercontent.com/afonsohenriqueb/Zabbix-8-LTS/refs/heads/main/configurar-alta-disponibilidade-zabbix.sh"
-
-wget -q "$URL" -O "$ARQUIVO"
-chmod 700 "$ARQUIVO"
-sudo bash "$ARQUIVO"
+tmp="$(mktemp)" && { if command -v curl >/dev/null 2>&1; then curl -fsSL "https://raw.githubusercontent.com/afonsohenriqueb/Zabbix-8-LTS/refs/heads/main/configurar-alta-disponibilidade-zabbix.sh" -o "$tmp"; elif command -v wget >/dev/null 2>&1; then wget -q "https://raw.githubusercontent.com/afonsohenriqueb/Zabbix-8-LTS/refs/heads/main/configurar-alta-disponibilidade-zabbix.sh" -O "$tmp"; else echo "Erro: instale curl ou wget." >&2; false; fi; } && sudo bash "$tmp"; resultado=$?; [ -z "${tmp:-}" ] || rm -f "$tmp"; test "$resultado" -eq 0

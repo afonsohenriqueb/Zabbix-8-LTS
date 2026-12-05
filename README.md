@@ -37,6 +37,9 @@ quando o frontend pode exigir ajustes de booleanos SELinux.
 
 ## Comandos prontos
 
+Cada arquivo abaixo contém um único comando de terminal, pronto para copiar e colar.
+Ele baixa o script correspondente do GitHub, executa com `sudo` e remove o temporário.
+
 - `comandos-instalar-zabbix-server.sh`
 - `comandos-instalar-proxy-zabbix.sh`
 - `comandos-configurar-ha-zabbix.sh`
