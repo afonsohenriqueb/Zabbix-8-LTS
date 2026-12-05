@@ -11,6 +11,7 @@ Os arquivos usam UTF-8 e comentários em português brasileiro.
 - `configurar-alta-disponibilidade-zabbix.sh`: detecta o sistema e configura o nó HA oficial do Zabbix.
 - `monitorar-internet-zabbix.py`: mede latência TCP, jitter, perda e velocidade e envia os resultados ao Zabbix.
 - `baixar-webhook-telegram-zabbix.sh`: baixa o webhook oficial do Telegram para Zabbix 8.0 LTS.
+- `configurar-alertas-telegram-zabbix.py`: cria alertas de velocidade, CPU e memória e os encaminha ao Telegram.
 
 ## Sistemas identificados pelo instalador
 
@@ -45,6 +46,7 @@ Ele baixa e executa o script correspondente do GitHub e remove o temporário.
 - `comandos-instalar-proxy-zabbix.sh`
 - `comandos-configurar-ha-zabbix.sh`
 - `comandos-baixar-webhook-telegram.sh`
+- `comandos-configurar-alertas-telegram.sh`
 
 Execute scripts com privilégios administrativos somente em servidores preparados:
 
@@ -156,3 +158,18 @@ de bots, grupos, usuários e ações:
 <https://www.zabbix.com/integrations/telegram>.
 Não publique o token do bot em scripts, repositórios ou mensagens; configure-o somente
 no tipo de mídia do frontend e, se ele for exposto, gere outro pelo `@BotFather`.
+
+Depois que a mídia Telegram estiver testada e habilitada, o comando abaixo cria ou
+atualiza cinco triggers e uma ação para o usuário `Admin`. O programa solicita a senha
+da API sem exibi-la, associa o Chat ID à mídia Telegram e mostra um resumo para
+confirmação antes de alterar o Zabbix:
+
+```bash
+bash ./comandos-configurar-alertas-telegram.sh
+```
+
+Os limites são: download abaixo de 450 Mbps pela média de 30 minutos, CPU acima de 85%
+por 5 minutos e memória acima de 90% por 5 minutos nos hosts `Zabbix server` e
+`NOTE-ZVF8`. As mensagens de problema e recuperação são em português UTF-8.
+O comando não cria alertas de temperatura porque os hosts ainda não têm itens de
+sensores configurados; essa coleta precisa ser instalada antes.
