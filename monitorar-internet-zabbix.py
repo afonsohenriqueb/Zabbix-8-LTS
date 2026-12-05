@@ -160,7 +160,7 @@ def criar_configuracao(zabbix_url, servidor, token, nome_host, velocidade_contra
             "value_type": tipo,
             "units": unidade,
             "history": "31d",
-            "trends": "365d",
+            "trends": "365d" if tipo in (0, 3) else "0",
             "status": 0,
         }, token)
 
