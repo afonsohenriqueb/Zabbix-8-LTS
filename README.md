@@ -75,7 +75,7 @@ ZABBIX_SERVER=127.0.0.1 ZABBIX_API_URL=http://192.168.1.8:8080/api_jsonrpc.php \
   python3 monitorar-internet-zabbix.py --configurar-apenas --velocidade 900
 ```
 
-O padrão da velocidade contratada é 900 Mbps e o intervalo é 900 segundos (15 minutos).
+O padrão da velocidade contratada é 900 Mbps e o intervalo é 300 segundos (5 minutos).
 No Ubuntu/Zorin, instale o medidor de velocidade com
 `sudo apt-get install -y speedtest-cli`; sem ele, o script continuará medindo latência,
 jitter e perda, mas omitirá download e upload.
@@ -95,7 +95,7 @@ Type=simple
 User=zabbix
 Group=zabbix
 Environment=ZABBIX_SERVER=127.0.0.1
-Environment=INTERVALO=900
+Environment=INTERVALO=300
 ExecStart=/usr/bin/python3 -u /usr/local/bin/monitorar-internet-zabbix.py
 Restart=on-failure
 RestartSec=10

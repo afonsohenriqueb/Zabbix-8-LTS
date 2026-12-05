@@ -8,7 +8,7 @@ Configuração por variáveis de ambiente:
   ZABBIX_API_URL  URL completa da API (padrão: http://<servidor>:8080/api_jsonrpc.php)
   ZABBIX_USER     Usuário da API (padrão: Admin)
   ZABBIX_PASSWORD Senha da API (se omitida, será solicitada ao configurar)
-  INTERVALO       Intervalo entre medições, em segundos (padrão: 900)
+  INTERVALO       Intervalo entre medições, em segundos (padrão: 300)
 """
 
 import argparse
@@ -238,7 +238,7 @@ def principal():
     if not servidor:
         servidor = input("Endereço do Zabbix Server: ").strip()
     try:
-        intervalo = int(os.getenv("INTERVALO", "900"))
+        intervalo = int(os.getenv("INTERVALO", "300"))
     except ValueError:
         parser.error("INTERVALO deve ser um número inteiro de segundos.")
     if intervalo <= 0:
@@ -264,6 +264,7 @@ def principal():
     print(f"Monitoramento iniciado. Intervalo: {intervalo // 60} minutos.")
     try:
         while True:
+            inicio_ciclo = time.monotonic()
             latencias, jitters, perdas = [], [], []
             for nome, destino in (("Google DNS", "8.8.8.8"), ("Cloudflare DNS", "1.1.1.1")):
                 latencia, jitter, perda = medir_ping(destino)
@@ -314,7 +315,8 @@ def principal():
                 enviar_trapper(servidor, nome_host, chave, valor)
 
             print(f"Qualidade: {qualidade}/100 - {status}")
-            time.sleep(intervalo)
+            tempo_restante = intervalo - (time.monotonic() - inicio_ciclo)
+            time.sleep(max(0, tempo_restante))
     except KeyboardInterrupt:
         print("\nMonitoramento encerrado.")
 
