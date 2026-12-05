@@ -14,12 +14,15 @@ Configuração por variáveis de ambiente:
 import argparse
 import getpass
 import json
+import math
 import os
+import re
 import shutil
 import socket
 import struct
 import subprocess
 import time
+from urllib.error import HTTPError, URLError
 import urllib.request
 
 
@@ -37,12 +40,40 @@ def api(zabbix_url, metodo, parametros, token=None):
     )
     try:
         with urllib.request.urlopen(requisicao, timeout=30) as resposta:
-            dados = json.loads(resposta.read().decode("utf-8"))
-            if "error" in dados:
-                raise RuntimeError(dados["error"].get("data", dados["error"]))
-            return dados.get("result")
-    except Exception as erro:
-        raise RuntimeError(f"Falha na API Zabbix ({metodo}): {erro}") from erro
+            corpo = resposta.read().decode("utf-8")
+    except HTTPError as erro:
+        detalhe = erro.read().decode("utf-8", "replace").strip()
+        raise RuntimeError(
+            f"Falha HTTP {erro.code} na API Zabbix ({metodo}): "
+            f"{detalhe or erro.reason}"
+        ) from erro
+    except (URLError, TimeoutError) as erro:
+        raise RuntimeError(f"Falha de conexão com a API Zabbix ({metodo}): {erro}") from erro
+
+    try:
+        dados = json.loads(corpo)
+    except (json.JSONDecodeError, UnicodeDecodeError) as erro:
+        raise RuntimeError(f"Resposta inválida da API Zabbix ({metodo}): {corpo}") from erro
+    if not isinstance(dados, dict):
+        raise RuntimeError(f"Resposta inválida da API Zabbix ({metodo}): objeto esperado.")
+    if "error" in dados:
+        erro = dados["error"]
+        detalhe = erro.get("data", erro) if isinstance(erro, dict) else erro
+        raise RuntimeError(f"Falha na API Zabbix ({metodo}): {detalhe}")
+    if "result" not in dados:
+        raise RuntimeError(f"Resposta da API Zabbix ({metodo}) não contém o campo result.")
+    return dados["result"]
+
+
+def receber_exatamente(conexao, tamanho):
+    """Lê a quantidade solicitada de bytes, mesmo que o socket entregue fragmentos."""
+    dados = bytearray()
+    while len(dados) < tamanho:
+        bloco = conexao.recv(tamanho - len(dados))
+        if not bloco:
+            raise RuntimeError("Conexão encerrada antes de receber a resposta completa do Zabbix.")
+        dados.extend(bloco)
+    return bytes(dados)
 
 
 def medir_ping(host, porta=53, amostras=5):
@@ -85,7 +116,7 @@ def medir_velocidade():
             elif linha.startswith("Upload:"):
                 upload = round(float(linha.split()[1]), 1)
         return download, upload
-    except Exception as erro:
+    except (OSError, subprocess.SubprocessError, ValueError, IndexError) as erro:
         print(f"AVISO: medição de velocidade falhou: {erro}")
         return None, None
 
@@ -100,13 +131,36 @@ def enviar_trapper(servidor, nome_host, chave, valor):
         "data": [{"host": nome_host, "key": chave, "value": str(valor)}],
     }
     corpo = json.dumps(dados).encode("utf-8")
-    cabecalho = b"ZBXD\x01" + struct.pack("<I", len(corpo)) + b"\0\0\0\0"
+    cabecalho = b"ZBXD\x01" + struct.pack("<Q", len(corpo))
 
     with socket.create_connection((servidor, 10051), timeout=5) as conexao:
         conexao.sendall(cabecalho + corpo)
-        resposta = conexao.recv(4096).decode("utf-8", "replace")
-        if "success" not in resposta:
-            raise RuntimeError(f"O Zabbix rejeitou {chave}: {resposta}")
+        cabecalho_resposta = receber_exatamente(conexao, 13)
+        if cabecalho_resposta[:5] != b"ZBXD\x01":
+            raise RuntimeError(f"Cabeçalho inválido na resposta do Zabbix ao enviar {chave}.")
+        tamanho_resposta = struct.unpack("<Q", cabecalho_resposta[5:])[0]
+        if tamanho_resposta > 1024 * 1024:
+            raise RuntimeError("Resposta do Zabbix excede o limite de 1 MiB.")
+        corpo_resposta = receber_exatamente(conexao, tamanho_resposta)
+        try:
+            resultado = json.loads(corpo_resposta.decode("utf-8"))
+        except (json.JSONDecodeError, UnicodeDecodeError) as erro:
+            raise RuntimeError(f"Resposta inválida do Zabbix ao enviar {chave}.") from erro
+        if not isinstance(resultado, dict):
+            raise RuntimeError(f"Resposta inválida do Zabbix ao enviar {chave}: objeto esperado.")
+        info = resultado.get("info", "")
+        if not isinstance(info, str):
+            raise RuntimeError(f"Resposta inválida do Zabbix ao enviar {chave}: campo info inválido.")
+        processados = re.search(r"(?:^|;\s*)processed:\s*(\d+)", info)
+        falhas = re.search(r"(?:^|;\s*)failed:\s*(\d+)", info)
+        if (
+            resultado.get("response") != "success"
+            or not processados
+            or int(processados.group(1)) != 1
+            or not falhas
+            or int(falhas.group(1)) != 0
+        ):
+            raise RuntimeError(f"O Zabbix rejeitou {chave}: {info}")
 
 
 def criar_configuracao(zabbix_url, servidor, token, nome_host, velocidade_contratada):
@@ -177,13 +231,18 @@ def principal():
     parser.add_argument("--velocidade", type=float, default=900.0,
                         help="velocidade contratada em Mbps")
     argumentos = parser.parse_args()
-    if argumentos.velocidade <= 0:
-        parser.error("--velocidade deve ser maior que zero.")
+    if not math.isfinite(argumentos.velocidade) or argumentos.velocidade <= 0:
+        parser.error("--velocidade deve ser um número finito maior que zero.")
 
     servidor = os.getenv("ZABBIX_SERVER")
     if not servidor:
         servidor = input("Endereço do Zabbix Server: ").strip()
-    intervalo = int(os.getenv("INTERVALO", "900"))
+    try:
+        intervalo = int(os.getenv("INTERVALO", "900"))
+    except ValueError:
+        parser.error("INTERVALO deve ser um número inteiro de segundos.")
+    if intervalo <= 0:
+        parser.error("INTERVALO deve ser maior que zero.")
     nome_host = os.getenv("ZABBIX_HOST", "Internet-monitor")
     if argumentos.configurar or argumentos.configurar_apenas:
         usuario = os.getenv("ZABBIX_USER", "Admin")

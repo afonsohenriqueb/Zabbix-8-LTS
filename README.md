@@ -9,7 +9,7 @@ Os arquivos usam UTF-8 e comentários em português brasileiro.
   instala Zabbix Server ou Proxy (7.0 LTS/8.0 LTS) com MySQL/MariaDB, PostgreSQL ou SQLite.
 - `instalador-proxy-zabbix.sh`: atalho que inicia a instalação universal do Proxy.
 - `configurar-alta-disponibilidade-zabbix.sh`: detecta o sistema e configura o nó HA oficial do Zabbix.
-- `monitorar-internet-zabbix.py`: mede e envia latência, jitter, perda e velocidade para o Zabbix.
+- `monitorar-internet-zabbix.py`: mede latência TCP, jitter, perda e velocidade e envia os resultados ao Zabbix.
 
 ## Sistemas identificados pelo instalador
 
@@ -56,3 +56,58 @@ Ao concluir, os instaladores exibem separadamente:
 - o usuário e a senha do banco de dados;
 - o endereço do frontend;
 - o caminho do arquivo protegido com permissão `600`.
+
+## Monitoramento da conexão de internet
+
+O monitor Python cria o host `Internet-monitor`, os itens trapper e o grupo `Internet`.
+Ele consulta os servidores DNS públicos por TCP na porta 53 e, se `speedtest-cli`
+estiver instalado, também mede download e upload. A senha da API é solicitada sem
+exibição; as chamadas autenticadas usam o cabeçalho Bearer do Zabbix 8.
+
+No servidor Zabbix, configure o host e os itens uma vez (ajuste a velocidade contratada):
+
+```bash
+ZABBIX_SERVER=127.0.0.1 ZABBIX_API_URL=http://192.168.1.8:8080/api_jsonrpc.php \
+  python3 monitorar-internet-zabbix.py --configurar-apenas --velocidade 900
+```
+
+O padrão da velocidade contratada é 900 Mbps e o intervalo é 900 segundos (15 minutos).
+No Ubuntu/Zorin, instale o medidor de velocidade com
+`sudo apt-get install -y speedtest-cli`; sem ele, o script continuará medindo latência,
+jitter e perda, mas omitirá download e upload.
+Para manter o monitoramento ativo após sair do SSH, instale o script e execute-o como
+serviço do systemd:
+
+```bash
+sudo install -o root -g root -m 755 monitorar-internet-zabbix.py /usr/local/bin/monitorar-internet-zabbix.py
+sudo tee /etc/systemd/system/zabbix-internet-monitor.service >/dev/null <<'EOF'
+[Unit]
+Description=Monitoramento de internet para Zabbix
+After=network-online.target zabbix-server.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=zabbix
+Group=zabbix
+Environment=ZABBIX_SERVER=127.0.0.1
+Environment=INTERVALO=900
+ExecStart=/usr/bin/python3 -u /usr/local/bin/monitorar-internet-zabbix.py
+Restart=on-failure
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target
+EOF
+sudo systemctl daemon-reload
+sudo systemctl enable --now zabbix-internet-monitor.service
+```
+
+Como o monitor roda no próprio servidor, `ZABBIX_SERVER` usa `127.0.0.1` para que
+as métricas enviadas por trapper correspondam aos endereços locais permitidos por padrão.
+Se o monitor rodar em outro computador, permita o IP desse computador nos itens trapper
+e use o endereço do servidor em `ZABBIX_SERVER`. Defina `ZABBIX_API_URL` com a URL real
+da API durante a configuração; o padrão assume a porta `8080`. Para conferir o serviço,
+use `sudo systemctl status zabbix-internet-monitor.service` e
+`sudo journalctl -u zabbix-internet-monitor.service -f`. Como o exemplo usa HTTP,
+execute a configuração da API apenas em uma rede confiável.
