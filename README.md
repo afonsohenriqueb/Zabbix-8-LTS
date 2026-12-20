@@ -47,6 +47,7 @@ Ele baixa e executa o script correspondente do GitHub e remove o temporário.
 - `comandos-configurar-ha-zabbix.sh`
 - `comandos-baixar-webhook-telegram.sh`
 - `comandos-configurar-alertas-telegram.sh`
+- `comandos-instalar-monitor-internet.sh`
 
 Execute scripts com privilégios administrativos somente em servidores preparados:
 
@@ -67,6 +68,30 @@ O monitor Python cria o host `Internet-monitor`, os itens trapper e o grupo `Int
 Ele consulta os servidores DNS públicos por TCP na porta 53 e, se `speedtest-cli`
 estiver instalado, também mede download e upload. A senha da API é solicitada sem
 exibição; as chamadas autenticadas usam o cabeçalho Bearer do Zabbix 8.
+
+Para baixar a versão publicada no GitHub, instalar em `/usr/local/bin` e aplicar
+permissão executável em uma única linha, use:
+
+```bash
+bash ./comandos-instalar-monitor-internet.sh
+```
+
+O comando usa `sudo` internamente e tenta `curl` ou `wget`. Ele grava o script como
+`root:root` com modo `755`. Para baixar e instalar manualmente em uma linha:
+
+```bash
+sudo bash -c 'set -eu; tmp="$(mktemp)"; trap '\''rm -f -- "$tmp"'\'' EXIT; curl --fail --location --silent --show-error "https://raw.githubusercontent.com/afonsohenriqueb/Zabbix-8-LTS/refs/heads/main/monitorar-internet-zabbix.py" -o "$tmp"; install -D -o root -g root -m 755 "$tmp" /usr/local/bin/monitorar-internet-zabbix.py'
+```
+
+Na inicialização, o script enumera interfaces com rota IPv4 padrão e tenta identificar
+a organização/operadora consultando `ipinfo.io` com a interface vinculada. Essa
+consulta compartilha o IP público com o serviço. O nome comercial não é fornecido
+confiavelmente pelo Linux, então a identificação pode resultar em ASN ou nome de
+empresa e pode falhar quando `curl` está ausente, a interface não tem saída ou há
+políticas de roteamento específicas. As medições seguem a rota que o sistema escolher.
+Se há duas rotas padrão, o script lista as duas, mas não mede cada uma isoladamente:
+isso exige roteamento por política no Linux. Uma conexão única com failover no modem
+também aparece como uma só rota.
 
 No servidor Zabbix, configure o host e os itens uma vez (ajuste a velocidade contratada):
 

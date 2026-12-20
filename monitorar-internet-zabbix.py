@@ -104,7 +104,6 @@ def medir_velocidade():
     if not shutil.which("speedtest-cli"):
         print("AVISO: speedtest-cli não está instalado; medição de velocidade omitida.")
         return None, None
-
     try:
         saida = subprocess.check_output(
             ["speedtest-cli", "--simple"], text=True, timeout=180
@@ -119,6 +118,75 @@ def medir_velocidade():
     except (OSError, subprocess.SubprocessError, ValueError, IndexError) as erro:
         print(f"AVISO: medição de velocidade falhou: {erro}")
         return None, None
+
+
+def detectar_conexoes():
+    """Detecta interfaces com rota IPv4 padrão e tenta identificar o provedor.
+
+    O Linux não expõe o nome comercial da operadora na configuração da interface.
+    A identificação do provedor consulta ipinfo.io uma vez por interface, vinculando
+    a consulta à interface quando curl oferece suporte a --interface.
+    """
+    if not shutil.which("ip"):
+        print("AVISO: o comando ip não está instalado; não foi possível enumerar conexões.")
+        return []
+    try:
+        rotas = json.loads(subprocess.check_output(
+            ["ip", "-j", "route", "show", "default"], text=True, timeout=10
+        ))
+        enderecos = json.loads(subprocess.check_output(
+            ["ip", "-j", "-4", "addr", "show"], text=True, timeout=10
+        ))
+    except (OSError, subprocess.SubprocessError, json.JSONDecodeError) as erro:
+        print(f"AVISO: não foi possível ler as rotas e interfaces: {erro}")
+        return []
+
+    por_interface = {}
+    for interface in enderecos:
+        ifname = interface.get("ifname")
+        if not ifname or ifname == "lo":
+            continue
+        for info in interface.get("addr_info", []):
+            if info.get("family") == "inet" and info.get("scope") == "global":
+                por_interface[ifname] = info.get("local")
+                break
+
+    conexoes = []
+    for rota in rotas:
+        interface = rota.get("dev")
+        if not interface or interface in {item["interface"] for item in conexoes}:
+            continue
+        conexao = {"interface": interface, "gateway": rota.get("gateway"),
+                   "ip_local": rota.get("prefsrc") or por_interface.get(interface),
+                   "operadora": "não identificada"}
+        if shutil.which("curl"):
+            comando = ["curl", "--fail", "--silent", "--show-error", "--max-time", "10",
+                       "--interface", interface, "https://ipinfo.io/json"]
+            try:
+                resposta = json.loads(subprocess.check_output(
+                    comando, text=True, stderr=subprocess.DEVNULL, timeout=12
+                ))
+                organizacao = resposta.get("org") or resposta.get("company", {}).get("name")
+                if organizacao:
+                    conexao["operadora"] = organizacao
+            except (OSError, subprocess.SubprocessError, json.JSONDecodeError, AttributeError):
+                pass
+        conexoes.append(conexao)
+
+    if not conexoes:
+        print("AVISO: nenhuma rota IPv4 padrão foi encontrada.")
+    else:
+        print("Conexões de saída detectadas (rotas IPv4 padrão):")
+        for conexao in conexoes:
+            print(f"- {conexao['interface']}: {conexao['operadora']}"
+                  f" (IP local {conexao['ip_local'] or 'indisponível'})")
+        if len(conexoes) > 1:
+            print("AVISO: mais de uma rota foi encontrada. As medições atuais usam a rota "
+                  "escolhida pelo sistema; para medir cada operadora separadamente, "
+                  "configure roteamento por política no Linux.")
+        print("A identificação comercial usa ipinfo.io e compartilha o IP público da "
+              "interface consultada com esse serviço.")
+    return conexoes
 
 
 def enviar_trapper(servidor, nome_host, chave, valor):
@@ -244,6 +312,7 @@ def principal():
     if intervalo <= 0:
         parser.error("INTERVALO deve ser maior que zero.")
     nome_host = os.getenv("ZABBIX_HOST", "Internet-monitor")
+    detectar_conexoes()
     if argumentos.configurar or argumentos.configurar_apenas:
         usuario = os.getenv("ZABBIX_USER", "Admin")
         senha = os.getenv("ZABBIX_PASSWORD")

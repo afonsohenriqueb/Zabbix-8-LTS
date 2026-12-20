@@ -52,8 +52,7 @@ command -v systemctl >/dev/null || erro "O sistema não possui systemd."
 
 ZABBIX_CONF=${ZABBIX_SERVER_CONF:-}
 if [[ -z "$ZABBIX_CONF" ]]; then
-    for arquivo in /etc/zabbix/zabbix_server.conf /usr/local/etc/zabbix_server.conf \
-        /usr/local/etc/zabbix/zabbix_server.conf; do
+    for arquivo in /etc/zabbix/zabbix_server.conf /usr/local/etc/zabbix_server.conf; do
         if [[ -f "$arquivo" ]]; then
             ZABBIX_CONF=$arquivo
             break
