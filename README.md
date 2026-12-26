@@ -37,6 +37,23 @@ LTS e o banco local. Para definir as opções sem alterar o script, use `ZABBIX_
 Em sistemas RHEL com SELinux `Enforcing`, o instalador mantém a política ativa e avisa
 quando o frontend pode exigir ajustes de booleanos SELinux.
 
+## Servidor web do frontend
+
+O instalador universal aceita a opção `--web apache` ou `--web nginx` para instalações do Zabbix Server.
+O padrão continua sendo `nginx` para preservar o comportamento anterior. No Ubuntu/Debian,
+Apache 2.4 é configurado com PHP-FPM por meio de `proxy_fcgi`; o frontend fica disponível em
+`http://IP_DO_SERVIDOR/zabbix`. A opção Apache nesta versão está habilitada para sistemas
+baseados em APT; em distribuições RPM/SUSE, use Nginx até que o perfil Apache específico
+dessas famílias seja implementado e validado.
+
+Exemplo para Ubuntu Server 24.04, Zabbix Server com MariaDB e Apache + PHP-FPM:
+
+```bash
+sudo bash ./instalador-zabbix-universal.sh --tipo server --versao 8.0 --banco mysql --web apache
+```
+
+Para manter Nginx, informe `--web nginx` ou omita `--web`.
+
 ## Comandos prontos
 
 Cada arquivo abaixo contém um único comando de terminal, pronto para copiar e colar.
