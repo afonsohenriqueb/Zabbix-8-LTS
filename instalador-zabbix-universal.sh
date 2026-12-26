@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # ==============================================================
-# Instalador Universal Zabbix (v5.0)
+# Instalador Universal Zabbix (v5.1)
 # Versões suportadas pelo menu: 7.0 LTS | 8.0 LTS
 # ==============================================================
 set -euo pipefail
@@ -88,6 +88,8 @@ DISTRO_LIKE=${ID_LIKE:-}
 ARCH=$(uname -m)
 REPO_FAMILY=""
 REPO_VERSION=""
+ZBX_VER=""
+WEB_SERVER="nginx"
 
 # Converte codinomes Ubuntu para a versão que o repositório oficial espera.
 ubuntu_version_from_codename() {
@@ -177,12 +179,6 @@ case "$REPO_FAMILY:$REPO_VERSION" in
     ubuntu:20.04|ubuntu:22.04|ubuntu:24.04|debian:11|debian:12|debian:13|rhel:8|rhel:9|rhel:10|amazonlinux:2023|sles:15) ;;
     *) erro "Ainda não há integração validada para ${PRETTY_NAME:-$ORIGINAL_ID $DISTRO_VER}. Consulte os sistemas suportados no README." ;;
 esac
-if [[ "$REPO_FAMILY" == "sles" && "$ZBX_VER" == "8.0" ]]; then
-    erro "O repositório oficial do Zabbix 8.0 LTS não está publicado para SLES 15. Use Zabbix 7.0 LTS ou uma distribuição suportada."
-fi
-if [[ "$REPO_FAMILY" == "amazonlinux" && "$ZBX_VER" == "8.0" ]]; then
-    erro "O repositório oficial do Zabbix 8.0 LTS não está publicado para Amazon Linux 2023. Use Zabbix 7.0 LTS."
-fi
 command -v "$PKG_MGR" >/dev/null || erro "Gerenciador de pacotes ${PKG_MGR} não está instalado."
 if ! command -v curl >/dev/null 2>&1 && ! command -v wget >/dev/null 2>&1; then
     case "$PKG_MGR" in
@@ -202,7 +198,6 @@ log "Família de pacotes: ${PKG_MGR}; repositório Zabbix: ${REPO_FAMILY} ${REPO
 # 1. Opções de instalação
 # --------------------------------------------------------------
 TIPO_INSTALACAO=""
-ZBX_VER=""
 DB_TYPE=""
 while [[ $# -gt 0 ]]; do
     case "$1" in
@@ -221,8 +216,13 @@ while [[ $# -gt 0 ]]; do
             DB_TYPE=$2
             shift 2
             ;;
+        --web)
+            [[ $# -ge 2 ]] || erro "Informe apache ou nginx para --web."
+            WEB_SERVER=${2,,}
+            shift 2
+            ;;
         --ajuda|-h)
-            echo "Uso: $0 [--tipo server|proxy] [--versao 7.0|8.0] [--banco mysql|postgresql|sqlite]"
+            echo "Uso: $0 [--tipo server|proxy] [--versao 7.0|8.0] [--banco mysql|postgresql|sqlite] [--web apache|nginx]"
             exit 0
             ;;
         *) erro "Parâmetro desconhecido: $1" ;;
@@ -258,7 +258,12 @@ if [[ -z "$ZBX_VER" ]]; then
     esac
 fi
 [[ "$ZBX_VER" == "7.0" || "$ZBX_VER" == "8.0" ]] || erro "Versão inválida. Use 7.0 ou 8.0."
+[[ "$WEB_SERVER" == "apache" || "$WEB_SERVER" == "nginx" ]] || erro "Servidor web inválido. Use apache ou nginx."
+if [[ "$TIPO_INSTALACAO" == "1" && "$WEB_SERVER" == "apache" && "$PKG_MGR" != "apt" ]]; then erro "Apache + PHP-FPM nesta versão está habilitado para Ubuntu/Debian (apt). Use --web nginx nesta distribuição."; fi
+if [[ "$REPO_FAMILY" == "sles" && "$ZBX_VER" == "8.0" ]]; then erro "O repositório oficial do Zabbix 8.0 LTS não está publicado para SLES 15. Use Zabbix 7.0 LTS ou uma distribuição suportada."; fi
+if [[ "$REPO_FAMILY" == "amazonlinux" && "$ZBX_VER" == "8.0" ]]; then erro "O repositório oficial do Zabbix 8.0 LTS não está publicado para Amazon Linux 2023. Use Zabbix 7.0 LTS."; fi
 log "Versão selecionada: Zabbix ${ZBX_VER} LTS"
+[[ "$TIPO_INSTALACAO" != "1" ]] || log "Servidor web selecionado: ${WEB_SERVER} + PHP-FPM"
 
 if [[ "$TIPO_INSTALACAO" == "1" ]]; then
     if [[ -z "$DB_TYPE" ]]; then
@@ -370,14 +375,16 @@ progress_bar 3 8 "Instalando pacotes do Zabbix ${ZBX_VER}"
 
 if [[ "$TIPO_INSTALACAO" == "1" ]]; then
     if [[ "$DB_TYPE" == "mysql" ]]; then
-        case "$PKG_MGR" in
-            apt) run_with_progress "Instalando Zabbix Server, frontend e MariaDB" apt install -y zabbix-server-mysql zabbix-frontend-php zabbix-nginx-conf zabbix-sql-scripts zabbix-agent2 mariadb-server ;;
+        case "$PKG_MGR:$WEB_SERVER" in
+            apt:apache) run_with_progress "Instalando Zabbix Server, frontend Apache/PHP-FPM e MariaDB" apt install -y zabbix-server-mysql zabbix-frontend-php zabbix-sql-scripts zabbix-agent2 mariadb-server apache2 php-fpm php-mysql ;;
+            apt:nginx) run_with_progress "Instalando Zabbix Server, frontend Nginx e MariaDB" apt install -y zabbix-server-mysql zabbix-frontend-php zabbix-nginx-conf zabbix-sql-scripts zabbix-agent2 mariadb-server ;;
             dnf) run_with_progress "Instalando Zabbix Server, frontend e MariaDB" dnf install -y zabbix-server-mysql zabbix-web-mysql zabbix-nginx-conf zabbix-sql-scripts zabbix-agent2 mariadb-server ;;
             zypper) run_with_progress "Instalando Zabbix Server, frontend e MariaDB" zypper --non-interactive install -y zabbix-server-mysql zabbix-web-mysql zabbix-nginx-conf zabbix-sql-scripts zabbix-agent2 mariadb ;;
         esac
     else
-        case "$PKG_MGR" in
-            apt) run_with_progress "Instalando Zabbix Server, frontend e PostgreSQL" apt install -y zabbix-server-pgsql zabbix-frontend-php zabbix-nginx-conf zabbix-sql-scripts zabbix-agent2 postgresql php-pgsql ;;
+        case "$PKG_MGR:$WEB_SERVER" in
+            apt:apache) run_with_progress "Instalando Zabbix Server, frontend Apache/PHP-FPM e PostgreSQL" apt install -y zabbix-server-pgsql zabbix-frontend-php zabbix-sql-scripts zabbix-agent2 postgresql php-fpm php-pgsql apache2 ;;
+            apt:nginx) run_with_progress "Instalando Zabbix Server, frontend Nginx e PostgreSQL" apt install -y zabbix-server-pgsql zabbix-frontend-php zabbix-nginx-conf zabbix-sql-scripts zabbix-agent2 postgresql php-pgsql ;;
             dnf) run_with_progress "Instalando Zabbix Server, frontend e PostgreSQL" dnf install -y zabbix-server-pgsql zabbix-web-pgsql zabbix-nginx-conf zabbix-sql-scripts zabbix-agent2 postgresql-server php-pgsql ;;
             zypper) run_with_progress "Instalando Zabbix Server, frontend e PostgreSQL" zypper --non-interactive install -y zabbix-server-pgsql zabbix-web-pgsql zabbix-nginx-conf zabbix-sql-scripts zabbix-agent2 postgresql-server php-pgsql ;;
         esac
@@ -594,35 +601,45 @@ if [[ "$TIPO_INSTALACAO" == "1" ]]; then
     IP_SERVIDOR=$(hostname -I | awk '{print $1}')
     [[ -n "$IP_SERVIDOR" ]] || erro "Não foi possível detectar o IP para a URL do frontend."
 
-    # Remove o site padrão do Debian/Ubuntu, que pode capturar as requisições do Zabbix.
-    rm -f /etc/nginx/sites-enabled/default
-
-    NGINX_CONF=""
-    for arquivo in /etc/zabbix/nginx.conf /etc/nginx/conf.d/zabbix.conf \
-        /etc/nginx/sites-enabled/zabbix.conf; do
-        if [[ -f "$arquivo" ]]; then
-            NGINX_CONF=$arquivo
-            break
+    if [[ "$WEB_SERVER" == "apache" ]]; then
+        PHP_VERSION=$(php -r 'echo PHP_MAJOR_VERSION . "." . PHP_MINOR_VERSION;')
+        PHP_FPM_SOCKET="/run/php/php${PHP_VERSION}-fpm.sock"
+        a2enmod proxy proxy_fcgi setenvif >/dev/null
+        cat > /etc/apache2/conf-available/zabbix-php-fpm.conf <<APACHECONF
+Alias /zabbix /usr/share/zabbix
+<Directory /usr/share/zabbix>
+    Options FollowSymLinks
+    AllowOverride None
+    Require all granted
+    DirectoryIndex index.php
+</Directory>
+<FilesMatch \.php$>
+    SetHandler "proxy:unix:${PHP_FPM_SOCKET}|fcgi://localhost/"
+</FilesMatch>
+APACHECONF
+        a2enconf zabbix-php-fpm >/dev/null
+        FRONTEND_URL="http://${IP_SERVIDOR}/zabbix"
+        PHP_INI="/etc/php/${PHP_VERSION}/fpm/php.ini"
+    else
+        rm -f /etc/nginx/sites-enabled/default
+        NGINX_CONF=""
+        for arquivo in /etc/zabbix/nginx.conf /etc/nginx/conf.d/zabbix.conf /etc/nginx/sites-enabled/zabbix.conf; do
+            if [[ -f "$arquivo" ]]; then NGINX_CONF=$arquivo; break; fi
+        done
+        [[ -n "$NGINX_CONF" ]] || erro "Configuração Nginx do frontend Zabbix não encontrada."
+        if [[ "$NGINX_CONF" == "/etc/zabbix/nginx.conf" ]]; then
+            sed -i -E 's/^[[:space:]]*#[[:space:]]*(listen[[:space:]]+8080;)/\1/' "$NGINX_CONF"
+            sed -i -E 's/^[[:space:]]*#[[:space:]]*(server_name[[:space:]]+example\.com;)/\1/' "$NGINX_CONF"
         fi
-    done
-    [[ -n "$NGINX_CONF" ]] || erro "Configuração Nginx do frontend Zabbix não encontrada."
-    if [[ "$NGINX_CONF" == "/etc/zabbix/nginx.conf" ]]; then
-        sed -i -E 's/^[[:space:]]*#[[:space:]]*(listen[[:space:]]+8080;)/\1/' "$NGINX_CONF"
-        sed -i -E 's/^[[:space:]]*#[[:space:]]*(server_name[[:space:]]+example\.com;)/\1/' "$NGINX_CONF"
+        FRONTEND_PORT=$(grep -E '^[[:space:]]*listen[[:space:]]+' "$NGINX_CONF" | head -n 1 | grep -oE '[0-9]+' | tail -n 1 || true)
+        FRONTEND_PORT=${FRONTEND_PORT:-80}
+        FRONTEND_URL="http://${IP_SERVIDOR}"
+        [[ "$FRONTEND_PORT" == "80" ]] || FRONTEND_URL+=":${FRONTEND_PORT}"
+        if grep -Eq '^[[:space:]]*location[[:space:]]+/zabbix' "$NGINX_CONF"; then FRONTEND_URL+="/zabbix"; fi
+        PHP_INI=$(php -i 2>/dev/null | grep -oP 'Loaded Configuration File => \\K.*' || true)
     fi
-
-    FRONTEND_PORT=$(grep -E '^[[:space:]]*listen[[:space:]]+' "$NGINX_CONF" |
-        head -n 1 | grep -oE '[0-9]+' | tail -n 1 || true)
-    FRONTEND_PORT=${FRONTEND_PORT:-80}
-    FRONTEND_URL="http://${IP_SERVIDOR}"
-    [[ "$FRONTEND_PORT" == "80" ]] || FRONTEND_URL+=":${FRONTEND_PORT}"
-    if grep -Eq '^[[:space:]]*location[[:space:]]+/zabbix' "$NGINX_CONF"; then
-        FRONTEND_URL+="/zabbix"
-    fi
-
-    PHP_INI=$(php -i 2>/dev/null | grep -oP 'Loaded Configuration File => \K.*' || true)
     if [[ -n "$PHP_INI" && -f "$PHP_INI" ]]; then
-        sed -i 's/;date.timezone =/date.timezone = America\/Sao_Paulo/' "$PHP_INI"
+        sed -i -E 's/^[;[:space:]]*date.timezone[[:space:]]*=.*/date.timezone = America\/Sao_Paulo/' "$PHP_INI"
     else
         warn "php.ini não localizado. Ajuste o timezone manualmente se necessário."
     fi
@@ -655,10 +672,13 @@ if [[ "$TIPO_INSTALACAO" == "1" ]]; then
     systemctl enable "$PHP_FPM" ||
         warn "Não foi possível habilitar ${PHP_FPM} na inicialização; será iniciado agora."
     run_with_progress "Iniciando ${PHP_FPM}" systemctl restart "$PHP_FPM"
-    run_with_progress "Iniciando Zabbix Server, agente e Nginx" \
-        systemctl restart zabbix-server zabbix-agent2 nginx
-    systemctl enable zabbix-server zabbix-agent2 nginx ||
-        warn "Um ou mais serviços não puderam ser habilitados na inicialização."
+    if [[ "$WEB_SERVER" == "apache" ]]; then
+        run_with_progress "Iniciando Apache, Zabbix Server e agente" systemctl restart zabbix-server zabbix-agent2 apache2
+        systemctl enable zabbix-server zabbix-agent2 apache2 || warn "Um ou mais serviços não puderam ser habilitados na inicialização."
+    else
+        run_with_progress "Iniciando Zabbix Server, agente e Nginx" systemctl restart zabbix-server zabbix-agent2 nginx
+        systemctl enable zabbix-server zabbix-agent2 nginx || warn "Um ou mais serviços não puderam ser habilitados na inicialização."
+    fi
 else
     run_with_progress "Iniciando Zabbix Proxy e agente" \
         systemctl restart zabbix-proxy zabbix-agent2
@@ -667,7 +687,7 @@ else
 fi
 
 if [[ "$TIPO_INSTALACAO" == "1" ]]; then
-    SERVICOS_VALIDAR=(zabbix-server zabbix-agent2 nginx "$PHP_FPM")
+    if [[ "$WEB_SERVER" == "apache" ]]; then SERVICOS_VALIDAR=(zabbix-server zabbix-agent2 apache2 "$PHP_FPM"); else SERVICOS_VALIDAR=(zabbix-server zabbix-agent2 nginx "$PHP_FPM"); fi
 else
     SERVICOS_VALIDAR=(zabbix-proxy zabbix-agent2)
 fi
