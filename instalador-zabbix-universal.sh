@@ -231,7 +231,7 @@ done
 
 clear
 echo -e "${CYAN}============================================================${NC}"
-echo -e "${CYAN}        INSTALADOR UNIVERSAL ZABBIX (v5.0)                 ${NC}"
+echo -e "${CYAN}        INSTALADOR UNIVERSAL ZABBIX (v5.1)                 ${NC}"
 echo -e "${CYAN}============================================================${NC}"
 
 if [[ -z "$TIPO_INSTALACAO" ]]; then
